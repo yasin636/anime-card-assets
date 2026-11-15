@@ -120,11 +120,17 @@ function plan(profile, command, entropy) {
 // receipt-based idempotency — a retried transaction re-reads the receipt and
 // returns the saved result. Only this exact error is retried; EconomyError
 // (business/security failure) does not match and propagates immediately.
-async function txRun(db, fn) {
+// Retry is bounded (max 5 retries, 6 total attempts) with a small linear
+// backoff to avoid amplifying contention under concurrent load. backoffMs is
+// injectable for tests; production uses a short fixed delay.
+async function txRun(db, fn, opts = {}) {
+  const maxRetries = 5;
+  const baseDelayMs = opts.backoffMs ?? 50;
   for (let attempt = 0; ; attempt++) {
     try { return await db.runTransaction(fn); }
     catch (e) {
-      if (attempt >= 5 || !/transaction is invalid or closed/i.test(String(e && e.message || ''))) throw e;
+      if (attempt >= maxRetries || !/transaction is invalid or closed/i.test(String(e && e.message || ''))) throw e;
+      if (baseDelayMs > 0) await new Promise(r => setTimeout(r, baseDelayMs * (attempt + 1)));
     }
   }
 }
