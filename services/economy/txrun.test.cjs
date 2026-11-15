@@ -1,6 +1,9 @@
 'use strict';
+// Focused mock tests for the shared txRun retry wrapper.
+// Mock-based only — these do NOT verify emulator behavior.
+
 const { test } = require('node:test');
-const assert = require('node:assert/strict');
+const assert = require('node:assert');
 const { txRun, EconomyError } = require('./domain.cjs');
 
 /** Minimal fake db whose runTransaction invokes fn with a tx that records writes. */
@@ -30,11 +33,21 @@ async function runCommitted(store, fn) {
   return result;
 }
 
-const RETRYABLE = new Error('Transaction is invalid or closed.');
-const NON_RETRYABLE = new Error('Some other firestore error');
+// --- error fixtures (code is numeric, matching the Firestore Admin SDK) -------
+const RETRYABLE = Object.assign(new Error('Transaction is invalid or closed.'), { code: 3 });
+// distinct object, same code+message — to prove FIRST error is preserved
+const RETRYABLE_FIRST = Object.assign(new Error('Transaction is invalid or closed.'), { code: 3 });
+const NON_RETRYABLE = new Error('Some other firestore error');                    // no code
+const PERMISSION_DENIED = Object.assign(new Error('Permission denied.'), { code: 7 });
+// code 3 (INVALID_ARGUMENT) but a DIFFERENT message — must not be retried
+const INVALID_ARG_EXPIRED = Object.assign(new Error('transaction has expired.'), { code: 3 });
+const INVALID_ARG_FIELD = Object.assign(new Error('Field value is invalid.'), { code: 3 });
+// SAME message "transaction is invalid or closed" but DIFFERENT code — must not be retried
+const SAME_MSG_OTHER_CODE = Object.assign(new Error('Transaction is invalid or closed.'), { code: 10 });
+// EconomyError: string code (business/security failure) — must not be retried
 const BUSINESS = new EconomyError('profile-not-found');
 
-test('txRun retries on transient "Transaction is invalid or closed" and succeeds', async () => {
+test('txRun retries on transient code 3 "Transaction is invalid or closed" and succeeds', async () => {
   let attempts = 0;
   const db = fakeDb(async (fn) => {
     attempts++;
@@ -49,16 +62,21 @@ test('txRun retries on transient "Transaction is invalid or closed" and succeeds
   assert.equal(attempts, 3);
 });
 
-test('txRun exhausts after 5 retries (6 total attempts) and throws the original retryable error', async () => {
+test('txRun exhausts after 5 retries (6 total attempts) and throws the FIRST transient error', async () => {
+  // Each attempt throws a distinct object so we can prove WHICH one is preserved.
+  const errors = Array.from({ length: 6 }, (_, i) =>
+    Object.assign(new Error('Transaction is invalid or closed.'), { code: 3, marker: `attempt-${i}` }));
   let attempts = 0;
   const db = fakeDb(async () => {
     attempts++;
-    throw RETRYABLE;
+    throw errors[attempts - 1];
   });
   await assert.rejects(
     () => txRun(db, async () => 'never', { backoffMs: 0 }),
     (err) => {
-      assert.equal(err, RETRYABLE, 'must propagate the original error object');
+      assert.equal(err, errors[0], 'must preserve the FIRST transient error that triggered retries');
+      assert.equal(err.marker, 'attempt-0');
+      assert.equal(err.code, 3);
       assert.match(err.message, /transaction is invalid or closed/i);
       return true;
     },
@@ -66,7 +84,7 @@ test('txRun exhausts after 5 retries (6 total attempts) and throws the original 
   assert.equal(attempts, 6, 'must stop at 5 retries (6 total attempts)');
 });
 
-test('txRun does not retry non-retryable errors — propagates immediately', async () => {
+test('txRun does not retry an error with no code — propagates immediately', async () => {
   let attempts = 0;
   const db = fakeDb(async () => {
     attempts++;
@@ -76,10 +94,62 @@ test('txRun does not retry non-retryable errors — propagates immediately', asy
     () => txRun(db, async () => 'never', { backoffMs: 0 }),
     (err) => { assert.equal(err, NON_RETRYABLE); return true; },
   );
-  assert.equal(attempts, 1, 'non-retryable error must not be retried');
+  assert.equal(attempts, 1, 'no-code error must not be retried');
 });
 
-test('txRun does not retry EconomyError (business/security failure) — propagates immediately', async () => {
+test('txRun does not retry code 3 with a DIFFERENT message (transaction has expired)', async () => {
+  let attempts = 0;
+  const db = fakeDb(async () => {
+    attempts++;
+    throw INVALID_ARG_EXPIRED;
+  });
+  await assert.rejects(
+    () => txRun(db, async () => 'never', { backoffMs: 0 }),
+    (err) => { assert.equal(err, INVALID_ARG_EXPIRED); assert.equal(err.code, 3); return true; },
+  );
+  assert.equal(attempts, 1, 'INVALID_ARGUMENT with a non-matching message must not be retried');
+});
+
+test('txRun does not retry code 3 with a DIFFERENT message (invalid field value)', async () => {
+  let attempts = 0;
+  const db = fakeDb(async () => {
+    attempts++;
+    throw INVALID_ARG_FIELD;
+  });
+  await assert.rejects(
+    () => txRun(db, async () => 'never', { backoffMs: 0 }),
+    (err) => { assert.equal(err, INVALID_ARG_FIELD); assert.equal(err.code, 3); return true; },
+  );
+  assert.equal(attempts, 1, 'INVALID_ARGUMENT with a non-matching message must not be retried');
+});
+
+test('txRun does not retry the SAME message with a DIFFERENT code (code 10 ABORTED)', async () => {
+  let attempts = 0;
+  const db = fakeDb(async () => {
+    attempts++;
+    throw SAME_MSG_OTHER_CODE;
+  });
+  await assert.rejects(
+    () => txRun(db, async () => 'never', { backoffMs: 0 }),
+    (err) => { assert.equal(err, SAME_MSG_OTHER_CODE); assert.equal(err.code, 10); return true; },
+  );
+  assert.equal(attempts, 1, 'same message with a different code must not be retried');
+});
+
+test('txRun does not retry a permission-denied error (code 7)', async () => {
+  let attempts = 0;
+  const db = fakeDb(async () => {
+    attempts++;
+    throw PERMISSION_DENIED;
+  });
+  await assert.rejects(
+    () => txRun(db, async () => 'never', { backoffMs: 0 }),
+    (err) => { assert.equal(err, PERMISSION_DENIED); assert.equal(err.code, 7); return true; },
+  );
+  assert.equal(attempts, 1, 'permission error must not be retried');
+});
+
+test('txRun does not retry EconomyError (business/security, string code)', async () => {
   let attempts = 0;
   const db = fakeDb(async () => {
     attempts++;
@@ -87,9 +157,9 @@ test('txRun does not retry EconomyError (business/security failure) — propagat
   });
   await assert.rejects(
     () => txRun(db, async () => 'never', { backoffMs: 0 }),
-    (err) => { assert.equal(err, BUSINESS); assert.ok(err instanceof EconomyError); return true; },
+    (err) => { assert.equal(err, BUSINESS); assert.ok(err instanceof EconomyError); assert.notEqual(err.code, 3); return true; },
   );
-  assert.equal(attempts, 1, 'EconomyError must not be retried');
+  assert.equal(attempts, 1, 'EconomyError (string code) must not be retried');
 });
 
 test('txRun retry is idempotent — re-reads receipt and returns saved result, no duplicate writes', async () => {
@@ -100,7 +170,7 @@ test('txRun retry is idempotent — re-reads receipt and returns saved result, n
   let attempts = 0;
   const db = fakeDb(async (fn) => {
     attempts++;
-    if (attempts === 1) throw RETRYABLE;
+    if (attempts === 1) throw RETRYABLE_FIRST;
     return runCommitted(store, fn);
   });
 
@@ -135,7 +205,7 @@ test('txRun retry with no pre-existing receipt applies the write once on success
   assert.deepEqual(store.get('user_meta/u/economy_receipts/op1'), { fingerprint: 'fp', result: { type: 'summon' } });
 });
 
-test('txRun applies linear backoff between attempts (bounded)', async () => {
+test('txRun applies bounded linear backoff between attempts', async () => {
   const delays = [];
   const origSetTimeout = global.setTimeout;
   global.setTimeout = (fn, ms) => { delays.push(ms); origSetTimeout(fn, 0); return { unref() {}, ref() {} }; };

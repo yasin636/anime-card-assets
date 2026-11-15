@@ -114,22 +114,40 @@ function plan(profile, command, entropy) {
   if(Buffer.byteLength(JSON.stringify({...profile,...patch}),'utf8')>850000) fail('profile-too-large');
   return {patch,result};
 }
-// Transient Firestore emulator conflict: two concurrent runTransaction calls
-// targeting the same document can abort one with "Transaction is invalid or
-// closed." Retrying the whole transaction is safe because every caller uses
-// receipt-based idempotency — a retried transaction re-reads the receipt and
-// returns the saved result. Only this exact error is retried; EconomyError
-// (business/security failure) does not match and propagates immediately.
-// Retry is bounded (max 5 retries, 6 total attempts) with a small linear
-// backoff to avoid amplifying contention under concurrent load. backoffMs is
-// injectable for tests; production uses a short fixed delay.
+// Transient Firestore conflict: two concurrent runTransaction calls targeting
+// the same document can abort one with INVALID_ARGUMENT (code 3) "Transaction
+// is invalid or closed." Retrying the whole transaction is safe because every
+// caller uses receipt-based idempotency — a retried transaction re-reads the
+// receipt and returns the saved result. Retry requires BOTH the numeric code 3
+// (INVALID_ARGUMENT) AND the exact "transaction is invalid or closed" message,
+// so EconomyError (string code), permission errors, and other INVALID_ARGUMENT
+// failures do not match and propagate immediately. On exhaustion the FIRST
+// transient error (the one that triggered the retries) is re-thrown, so callers
+// see the initiating failure rather than a later, identical one.
+// Retry is bounded (5 retries = 6 total runTransaction calls) with a small
+// linear backoff to avoid amplifying contention under concurrent load.
+// backoffMs is injectable for tests; production uses a short fixed delay.
+// SDK budget (firebase-admin 14.5.0, DEFAULT_MAX_TRANSACTION_ATTEMPTS=5): the
+// SDK's internal isRetryableTransactionError retries ABORTED/UNAVAILABLE/etc.
+// and INVALID_ARGUMENT ONLY when the message matches /transaction has expired/.
+// "Transaction is invalid or closed" does NOT match, so the SDK never retries
+// it internally — each of our 6 calls is one SDK-level attempt, and the two
+// retry budgets cover disjoint error sets, so there is no multiplicative
+// double-count.
 async function txRun(db, fn, opts = {}) {
   const maxRetries = 5;
   const baseDelayMs = opts.backoffMs ?? 50;
+  let firstError;
   for (let attempt = 0; ; attempt++) {
     try { return await db.runTransaction(fn); }
     catch (e) {
-      if (attempt >= maxRetries || !/transaction is invalid or closed/i.test(String(e && e.message || ''))) throw e;
+      // Retry ONLY the exact transient conflict: numeric code 3 (INVALID_ARGUMENT)
+      // AND the "transaction is invalid or closed" message. Everything else —
+      // EconomyError (string code), permission errors, other INVALID_ARGUMENT
+      // messages — propagates immediately.
+      if (!(e && e.code === 3 && /transaction is invalid or closed/i.test(String(e.message || '')))) throw e;
+      if (firstError === undefined) firstError = e;
+      if (attempt >= maxRetries) throw firstError;
       if (baseDelayMs > 0) await new Promise(r => setTimeout(r, baseDelayMs * (attempt + 1)));
     }
   }
