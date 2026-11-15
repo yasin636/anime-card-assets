@@ -131,9 +131,13 @@ function plan(profile, command, entropy) {
 // SDK's internal isRetryableTransactionError retries ABORTED/UNAVAILABLE/etc.
 // and INVALID_ARGUMENT ONLY when the message matches /transaction has expired/.
 // "Transaction is invalid or closed" does NOT match, so the SDK never retries
-// it internally — each of our 6 calls is one SDK-level attempt, and the two
-// retry budgets cover disjoint error sets, so there is no multiplicative
-// double-count.
+// it internally — for THAT specific error each of our 6 calls is one SDK-level
+// attempt (6 total). The two retry layers use different filters, but in a
+// MIXED-error sequence the bounds can compound: outer makes up to 6
+// runTransaction calls and the SDK allows up to 5 internal attempts per call,
+// so the general conservative upper bound is up to 30 SDK transaction
+// attempts (6 x 5). The actual count is lower when failure occurs before the
+// callback completes.
 async function txRun(db, fn, opts = {}) {
   const maxRetries = 5;
   const baseDelayMs = opts.backoffMs ?? 50;
