@@ -71,16 +71,21 @@ export function EconomyProvider({children}:{children:React.ReactNode}){
   });
   return()=>subscription.remove();
  },[ready,profile?.uid,uid,check]);
+ // Read-only commands never mutate state, so a pending mutation must not
+ // block them — and a read must never overwrite/clear the pending operation.
+ const READ_COMMANDS=new Set(['feedView','feedPostView','publicProfile','leaderboardView','arenaView']);
+ const isReadCommand=(c?:Command):c is Command=>!!c&&READ_COMMANDS.has(c.type);
  const run=async(command?:Command)=>{
   if(lock.current||!ready)return;if(!allowed){setError('Server permission এখনো যাচাই হয়নি। সংযোগের জন্য অপেক্ষা করো বা Retry connection চাপো।');return;}if(!endpoint){setError('Trusted economy backend এখনো configure করা হয়নি। কোনো Gold/card বদলানো হয়নি।');return;}
   if(getAuth().currentUser?.uid!==uid)return;
-  if(pendingRef.current&&command){setError('আগের কাজের ফল এখনো নিশ্চিত নয়। আগে Retry pending চাপো।');return;}
-  const operation=pendingRef.current || (command?{operationId:randomUUID(),command}:null);if(!operation)return;
+  if(pendingRef.current&&command&&!isReadCommand(command)){setError('আগের কাজের ফল এখনো নিশ্চিত নয়। আগে Retry pending চাপো।');return;}
+  const operation=isReadCommand(command)?{operationId:randomUUID(),command}:pendingRef.current || (command?{operationId:randomUUID(),command}:null);if(!operation)return;
   lock.current=true;setBusy(true);setError('');setResult(null);
   let controller:AbortController|undefined,timer:ReturnType<typeof setTimeout>|undefined;
   try{
    // Persist BEFORE sending. Timeout/kill/relaunch must reuse this operation ID, not spend twice.
-   await AsyncStorage.setItem(key,JSON.stringify(operation));pendingRef.current=operation;if(active.current)setPending(operation);
+   // Read commands never persist — a read must not overwrite the pending mutation.
+   if(!isReadCommand(operation.command)){await AsyncStorage.setItem(key,JSON.stringify(operation));pendingRef.current=operation;if(active.current)setPending(operation);}
    const current=getAuth().currentUser;if(current?.uid!==uid)return;
    const token=await current.getIdToken();
    if(!active.current||getAuth().currentUser?.uid!==uid)return;
@@ -89,14 +94,15 @@ export function EconomyProvider({children}:{children:React.ReactNode}){
    const response=needsAI?await ai.requestQuiz(operation,token,controller.signal):await fetch(`${endpoint}/v1/economy`,{method:'POST',headers:{Authorization:`Bearer ${token}`,'Content-Type':'application/json'},body:JSON.stringify(operation),signal:controller.signal});
    const payload=await response.json();
    // Only definitive command rejection clears pending. 401/429/5xx/network errors retain it.
+   // A read command never clears the pending mutation it ran alongside.
    if(!response.ok){
     if((response.status===401||response.status===403)&&active.current&&getAuth().currentUser?.uid===uid)setAllowed(false);
-    if(response.status===409){await AsyncStorage.removeItem(key);pendingRef.current=null;if(active.current)setPending(null);}
+    if(response.status===409&&!isReadCommand(operation.command)){await AsyncStorage.removeItem(key);pendingRef.current=null;if(active.current)setPending(null);}
     throw Error(messages[payload.error]||`কাজটি নিশ্চিত হয়নি (${payload.error||response.status})। Pending থাকলে Retry করো।`);
    }
    if(!payload.result||payload.result.type!==operation.command.type)throw Error('Server result যাচাই হয়নি। একই কাজ Retry করো।');
-   await AsyncStorage.removeItem(key);pendingRef.current=null;
-   if(active.current&&getAuth().currentUser?.uid===uid){setPending(null);setResult(payload.result);const r=payload.result as Result;if(r.type==='feedView'&&r.posts)setFeedCache({posts:r.posts,at:Date.now(),missionData:r.missionData,dailyPosts:r.dailyPosts,admin:r.admin,serverNow:r.serverNow});else if(r.type.startsWith('feed')||r.type==='socialMissionClaim')setFeedCache(old=>old?{...old,posts:r.deleted?old.posts.filter(p=>p.id!==r.postId):r.post?mergePost(old.posts,r.post):old.posts,missionData:r.missionData||old.missionData,dailyPosts:r.dailyPosts??old.dailyPosts,admin:r.admin??old.admin}:old);if(!heard.current.has(operation.operationId)){heard.current.add(operation.operationId);if(heard.current.size>200)heard.current.delete(heard.current.values().next().value!);if(operation.command.type==='summon')audio?.playSfx('summon');else if((payload.result.xpDelta||payload.result.xp||payload.result.reward?.xp||0)>0&&operation.command.type!=='wheelSpin')audio?.playSfx('reward');}}
+   if(!isReadCommand(operation.command)){await AsyncStorage.removeItem(key);pendingRef.current=null;}
+   if(active.current&&getAuth().currentUser?.uid===uid){if(!isReadCommand(operation.command))setPending(null);setResult(payload.result);const r=payload.result as Result;if(r.type==='feedView'&&r.posts)setFeedCache({posts:r.posts,at:Date.now(),missionData:r.missionData,dailyPosts:r.dailyPosts,admin:r.admin,serverNow:r.serverNow});else if(r.type.startsWith('feed')||r.type==='socialMissionClaim')setFeedCache(old=>old?{...old,posts:r.deleted?old.posts.filter(p=>p.id!==r.postId):r.post?mergePost(old.posts,r.post):old.posts,missionData:r.missionData||old.missionData,dailyPosts:r.dailyPosts??old.dailyPosts,admin:r.admin??old.admin}:old);if(!heard.current.has(operation.operationId)){heard.current.add(operation.operationId);if(heard.current.size>200)heard.current.delete(heard.current.values().next().value!);if(operation.command.type==='summon')audio?.playSfx('summon');else if((payload.result.xpDelta||payload.result.xp||payload.result.reward?.xp||0)>0&&operation.command.type!=='wheelSpin')audio?.playSfx('reward');}}
   }catch(e){if(active.current)setError(e instanceof Error&&e.message&&!e.message.includes('Network request')&&e.name!=='AbortError'?e.message:'সংযোগ বিচ্ছিন্ন বা সময় শেষ। ফল নিশ্চিত নয়—Retry pending চাপো; নতুন করে Gold খরচ হবে না।');}
   finally{if(timer)clearTimeout(timer);lock.current=false;if(active.current)setBusy(false);}
  };

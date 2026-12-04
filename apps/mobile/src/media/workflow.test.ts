@@ -33,7 +33,7 @@ test('advance: media-upload-not-found triggers upload + retry of the SAME finali
 
 test('advance: prepared session is saved before finalize (retry keeps the same prepare)',async()=>{
  const saved:Work[]=[];
- const deps={request:async(id:string)=>{if(id===work.prepareId)return prepared;if(id===work.finalizeId)return finalized;throw new Error('unexpected');},save:async(w)=>{saved.push(w);},upload:async()=>{},check:()=>{},stage:()=>{}};
+ const deps={request:async(id:string)=>{if(id===work.prepareId)return prepared;if(id===work.finalizeId)return finalized;throw new Error('unexpected');},save:async(w:Work)=>{saved.push(w);},upload:async()=>{},check:()=>{},stage:()=>{}};
  const out=await advance(work,deps);
  assert.equal(saved[0].prepared?.uploadId,'up-1');
  assert.equal(out.prepareId,work.prepareId); // operation identity preserved
