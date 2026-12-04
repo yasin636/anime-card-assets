@@ -7,7 +7,7 @@ import {randomUUID} from 'expo-crypto';
 import * as ImagePicker from 'expo-image-picker';
 import * as ImageManipulator from 'expo-image-manipulator';
 import {ActionButton,f} from '../ui/forms';
-import {advance,MediaError,Purpose,Work,Prepared,providerError} from './workflow';
+import {advance,MediaError,Purpose,Work,Prepared,providerError,mediaRecoveryHint} from './workflow';
 const raw=process.env.EXPO_PUBLIC_ECONOMY_API_URL||process.env.EXPO_PUBLIC_ECONOMY_OWNER_TEST_URL||'';
 const endpoint=/^https:\/\/[^/\s]+(?:\/[^\s]*)?$/.test(raw)?raw.replace(/\/+$/,''):'';
 export function PhotoUploader({uid,purpose,scope='',autoPick=false,disabled=false,consumedId,onReady,onBusy,onPending}:{uid:string;purpose:Purpose;scope?:string;autoPick?:boolean;disabled?:boolean;consumedId?:string;onReady?:(id:string|null)=>void;onBusy?:(busy:boolean)=>void;onPending?:(pending:boolean)=>void}){
@@ -41,7 +41,7 @@ export function PhotoUploader({uid,purpose,scope='',autoPick=false,disabled=fals
     w={uid,purpose,uri:compressed.uri,prepareId:randomUUID(),finalizeId:randomUUID(),discardId:randomUUID()};await save(w);
    }
    selecting.current=false;if(!w)return;if(AppState.currentState!=='active')throw new MediaError('cancelled');const done=await advance(w,{request,save,upload,check,stage:setStatus});check();if(purpose!=='avatar')callbacks.current.onReady?.(done.done!.uploadId);setStatus(purpose==='avatar'?'Profile photo server-এ save হয়েছে।':purpose==='chat'?'Photo verified · পাঠাতে পারো।':'Photo verified · caption লিখে Publish করো।');
-  }catch(err){if(alive.current)setError(controller.current?.signal.aborted?'Upload থেমেছে। একই ছবি Retry বা Remove করো।':err instanceof MediaError?`${err.message} [${err.stage||'client'} / ${err.code}]`:'সংযোগে upload নিশ্চিত হয়নি। একই ছবি Retry করো।');}
+  }catch(err){if(alive.current){const aborted=controller.current?.signal.aborted;const stage=err instanceof MediaError?err.stage:undefined;const code=err instanceof MediaError?err.code:undefined;setError(aborted?mediaRecoveryHint(undefined,true):err instanceof MediaError?`${err.message} [${stage||'client'} / ${code}] · ${mediaRecoveryHint(stage)}`:`সংযোগে upload নিশ্চিত হয়নি। ${mediaRecoveryHint(undefined)}`);}}
   finally{selecting.current=false;clearTimeout(timeout);lock.current=false;if(alive.current){setBusy(false);callbacks.current.onBusy?.(false);}controller.current=null;}
  };
  useEffect(()=>{if(autoPick&&ready&&!work&&!disabled&&!autoOpened.current){autoOpened.current=true;void execute('pick');}},[autoPick,ready,!!work,disabled]);
