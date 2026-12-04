@@ -13,5 +13,6 @@ module.exports = {
   ['expo-build-properties',{ios:{useFrameworks:'static'}}],
   ['expo-image-picker',{photosPermission:'Choose profile and Feed photos for AniGooD.',cameraPermission:false,microphonePermission:false}],
   ['./plugins/cloudstream-host/withCloudStreamHost',{}],
+  ['./plugins/fix-duplicate-protobuf/withFixDuplicateProtobuf',{}],
  ],
 };
