@@ -177,8 +177,10 @@ export async function resolveMovieBoxStreams(
   signal: AbortSignal,
 ): Promise<IntegratedStream[]> {
   const config = validateMovieBoxSource(configInput);
-  const season = lookup.type === 'series' ? lookup.season : 0;
-  const episode = lookup.type === 'series' ? lookup.episode : 1;
+  // Undefined falls back to a value the guard below rejects, preserving the
+  // original error path while giving season/episode a concrete `number` type.
+  const season = lookup.type === 'series' ? (lookup.season ?? -1) : 0;
+  const episode = lookup.type === 'series' ? (lookup.episode ?? 0) : 1;
   if (!SAFE_ID.test(lookup.subjectId)) throw new MovieBoxSourceError('mapping', undefined, 'Invalid subject id');
   if (lookup.type === 'series' && (!Number.isSafeInteger(season) || season! < 0 || !Number.isSafeInteger(episode) || episode! < 1)) {
     throw new MovieBoxSourceError('mapping', undefined, 'Invalid season/episode');
