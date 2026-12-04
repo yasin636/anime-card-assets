@@ -10,7 +10,7 @@ module.exports = {
   ['expo-secure-store',{configureAndroidBackup:true}],
   '@react-native-firebase/app',
   '@react-native-google-signin/google-signin',
-  ['expo-build-properties',{ios:{useFrameworks:'static'}}],
+  ['expo-build-properties',{ios:{useFrameworks:'static'},android:{kotlinVersion:'2.2.20'}}],
   ['expo-image-picker',{photosPermission:'Choose profile and Feed photos for AniGooD.',cameraPermission:false,microphonePermission:false}],
   ['./plugins/cloudstream-host/withCloudStreamHost',{}],
   ['./plugins/fix-duplicate-protobuf/withFixDuplicateProtobuf',{}],
